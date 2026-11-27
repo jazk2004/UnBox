@@ -1906,7 +1906,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="container">
-    <header>
+    <header v-if="!(mode === 'vod' && vodView === 'detail')">
       <h1 class="title">UnBox</h1>
       <p class="subtitle">{{ platform }} · 播放器{{ playerReady ? '就绪' : '未就绪' }}</p>
     </header>
@@ -1918,7 +1918,7 @@ onBeforeUnmount(() => {
       <p v-if="installMessage" class="install-cmd">{{ installMessage }}</p>
     </div>
 
-    <nav class="tabs">
+    <nav v-if="!(mode === 'vod' && vodView === 'detail')" class="tabs">
       <button :class="{ active: mode === 'home' }" @click="switchMode('home')">首页</button>
       <button :class="{ active: mode === 'vod' }" @click="switchMode('vod')">点播</button>
       <button :class="{ active: mode === 'live' }" @click="switchMode('live')">直播</button>
@@ -2144,37 +2144,39 @@ onBeforeUnmount(() => {
           </div>
           </template>
           <div v-else-if="vodView === 'detail' && vodDetail" class="vod-detail">
-            <div class="vod-detail-top" :class="{ 'info-collapsed': infoCollapsed }">
+            <div class="vod-detail-top">
               <div class="vod-player">
                 <p v-if="vodPlaybackStatus === 'error'" class="playback-error" aria-live="assertive">剧集播放失败：{{ vodPlaybackError }}</p>
                 <PlaybackView :plan="vodPagePlaybackPlan" :seek-to="pendingSeek" :loading="vodPlayerLoading" :skip-marks="vodSkipMarks" @mark-intro="(p) => markSkipAt('intro', p)" @mark-outro="(p) => markSkipAt('outro', p)" @reset-intro="resetSkipMark('intro')" @reset-outro="resetSkipMark('outro')" :suppress-fallback="playbackSettings.AutoSwitchSource" @fallback="(id, position) => fallbackToMpv('vod', id, vodPlaybackToken, position)" @playback="(state, message) => onVodPlaybackSignal(vodPlaybackToken, state, message)" @progress="(time, duration) => onVodProgress(vodPlaybackToken, time, duration)" />
                 <PreloadView :plan="preloadPlan" />
                 <div v-if="vodSkipNotice" class="skip-notice">{{ vodSkipNotice }}</div>
-                <div v-if="(vodDetail.Sources ?? []).length" class="ep-src-tabs">
-                  <button v-for="src in vodDetail.Sources" :key="src" :class="{ active: src === activeSource }" @click="selectEpisodeSource(src)">{{ src }}</button>
+              </div>
+              <div v-if="(vodDetail.Sources ?? []).length" class="ep-src-tabs">
+                <button v-for="src in vodDetail.Sources" :key="src" :class="{ active: src === activeSource }" @click="selectEpisodeSource(src)">{{ src }}</button>
+              </div>
+              <div v-if="episodeRanges.length > 1" class="ep-pagination-wrap" role="navigation" aria-label="剧集分页">
+                <button class="ep-pagination-arrow" type="button" aria-label="向左滚动剧集分页" title="向左滚动" @click="scrollEpisodePages(-1)">‹</button>
+                <div ref="episodePagination" class="ep-pagination">
+                  <button v-for="(range, index) in episodeRanges" :key="range.start" type="button"
+                          :class="{ active: index === episodePage }" :aria-current="index === episodePage ? 'page' : undefined"
+                          @click="selectEpisodePage(index)">{{ range.start }}~{{ range.end }}集</button>
                 </div>
-                <div v-if="episodeRanges.length > 1" class="ep-pagination-wrap" role="navigation" aria-label="剧集分页">
-                  <button class="ep-pagination-arrow" type="button" aria-label="向左滚动剧集分页" title="向左滚动" @click="scrollEpisodePages(-1)">‹</button>
-                  <div ref="episodePagination" class="ep-pagination">
-                    <button v-for="(range, index) in episodeRanges" :key="range.start" type="button"
-                            :class="{ active: index === episodePage }" :aria-current="index === episodePage ? 'page' : undefined"
-                            @click="selectEpisodePage(index)">{{ range.start }}~{{ range.end }}集</button>
-                  </div>
-                  <button class="ep-pagination-arrow" type="button" aria-label="向右滚动剧集分页" title="向右滚动" @click="scrollEpisodePages(1)">›</button>
-                </div>
-                <div class="ep-list">
-                  <button v-for="ep in visibleEpisodes" :key="ep.ID" :class="{ active: ep.ID === currentEpisodeID }"
-                          @click="playEpisode(ep)">{{ ep.Name }}</button>
-                </div>
+                <button class="ep-pagination-arrow" type="button" aria-label="向右滚动剧集分页" title="向右滚动" @click="scrollEpisodePages(1)">›</button>
+              </div>
+              <div class="ep-list">
+                <button v-for="ep in visibleEpisodes" :key="ep.ID" :class="{ active: ep.ID === currentEpisodeID }"
+                        @click="playEpisode(ep)">{{ ep.Name }}</button>
               </div>
               <div class="vod-info" :class="{ collapsed: infoCollapsed }">
                 <button class="info-toggle" :title="infoCollapsed ? '展开详情' : '收起详情'" @click="infoCollapsed = !infoCollapsed">{{ infoCollapsed ? '«' : '»' }}</button>
                 <div class="info-body">
                   <img v-if="vodDetail.Logo" :src="vodDetail.Logo" class="poster" referrerpolicy="no-referrer" @error="imgError" />
-                  <h2>{{ vodDetail.Title }}</h2>
-                  <p v-if="vodDetail.Type || vodDetail.Year || vodDetail.Area" class="meta">{{ [vodDetail.Type, vodDetail.Year, vodDetail.Area].filter(Boolean).join(' · ') }}</p>
-                  <button class="favorite-toggle" type="button" :aria-pressed="vodFavorited" @click="toggleVodFavorite">{{ vodFavorited ? '取消收藏' : '收藏' }}</button>
-                  <div class="desc" v-html="vodDetail.Description"></div>
+                  <div class="info-text">
+                    <h2>{{ vodDetail.Title }}</h2>
+                    <p v-if="vodDetail.Type || vodDetail.Year || vodDetail.Area" class="meta">{{ [vodDetail.Type, vodDetail.Year, vodDetail.Area].filter(Boolean).join(' · ') }}</p>
+                    <button class="favorite-toggle" type="button" :aria-pressed="vodFavorited" @click="toggleVodFavorite">{{ vodFavorited ? '取消收藏' : '收藏' }}</button>
+                    <div class="desc" v-html="vodDetail.Description"></div>
+                  </div>
                 </div>
               </div>
             </div>
