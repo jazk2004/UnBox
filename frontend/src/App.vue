@@ -1331,6 +1331,7 @@ async function openVodFavorite(favorite: VodFavoriteInfo) {
     Logo: favorite.Logo,
     Group: favorite.Group,
     Site: favorite.Site,
+    Year: '',
   })
   if (!vodDetail.value) return // openVodDetail 内部已 handleError 且不重抛，守卫失败加载
   await prepareVodResume(favorite.Site, favorite.VodID)
