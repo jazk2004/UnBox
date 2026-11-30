@@ -132,7 +132,7 @@ defineExpose({
 </script>
 
 <template>
-  <ul ref="listEl" :class="[listClass, { 'content-card-grid': style === 'grid' }]" @scroll="onListScroll">
+  <ul ref="listEl" :class="[listClass, { 'content-card-grid': style === 'grid', 'content-card-compact': style === 'compact' }]" @scroll="onListScroll">
     <template v-for="(item, index) in items" :key="item.key">
       <li v-if="showDivider && index === dividerAfter" class="content-row-divider">
         <span v-if="dividerLabel">{{ dividerLabel }}</span>
@@ -144,6 +144,20 @@ defineExpose({
         @click="emit('select', index)"
         @contextmenu="onContextMenu(index, $event)"
       >
+      <template v-if="style === 'compact'">
+        <img v-if="item.logo" :src="item.logo" class="thumb" loading="lazy" referrerpolicy="no-referrer" @error="imgError" />
+        <span class="compact-card-body">
+          <span class="compact-card-title scrollx" @mouseenter="scrollxEnter" @mouseleave="scrollxLeave"><span class="scrollx-inner">{{ item.title }}</span></span>
+          <span class="compact-card-meta">
+            <span v-if="item.year" class="compact-year">{{ item.year }}</span>
+            <span v-if="item.site" class="compact-site">{{ item.site }}</span>
+          </span>
+        </span>
+        <div v-if="deletable && activeDeleteKey === item.key" class="content-card-delete-mask" @click.stop>
+          <button type="button" class="content-card-delete-action" @click.stop="emit('requestDelete')">删除</button>
+        </div>
+      </template>
+      <template v-else>
       <img v-if="item.logo" :src="item.logo" class="thumb" loading="lazy" referrerpolicy="no-referrer" @error="imgError" />
       <template v-if="style === 'grid'">
         <span v-if="item.site" class="content-card-badge content-card-site">{{ item.site }}</span>
@@ -164,6 +178,7 @@ defineExpose({
           <span class="sub">{{ contentCardSubtitle(item) }}</span>
         </span>
         <button v-if="deletable" class="row-delete" type="button" title="删除" @click.stop="emit('remove', index)">删除</button>
+      </template>
       </template>
     </li>
     </template>

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/unbox/unbox/internal/config"
+	"github.com/unbox/unbox/internal/httpx"
 	"github.com/unbox/unbox/internal/library"
 	"github.com/unbox/unbox/internal/library/thumb"
 	"github.com/unbox/unbox/internal/playback"
@@ -154,12 +155,40 @@ type Section struct {
 	Filters []provider.FilterGroup `json:"filters,omitempty"` // 该分类的筛选定义；无筛选为空
 }
 
+// LineHealth 是一条点播线路的连通状态，供前端在线路下拉里画状态圆点。
+type LineHealth struct {
+	Line      string // 线路名（空串表示默认线路）
+	Reachable bool   // 该线路下至少一个站点可达
+	LatencyMS int64  // 首个可达站点的响应耗时（毫秒）
+}
+
+// lineProbeTimeout 是线路探测的单站超时。只判断「通/不通」，不必等完整响应；
+// 各线路并发探测且后台执行，3 秒上限足够覆盖跨境慢站，又不拖慢页面。
+const lineProbeTimeout = 3 * time.Second
+
+// lineHealthCacheTTL 线路状态的缓存时长。连通性不会秒变，短时缓存避免每次
+// 打开下拉都重新探测一遍所有线路。
+const lineHealthCacheTTL = 60 * time.Second
+
 type vodCategoryCacheEntry struct {
 	sections  []Section
 	expiresAt time.Time
 }
 
-const vodCategoryCacheTTL = 5 * time.Second
+// vodListCacheEntry 缓存一页点播列表。切线路/翻页/搜索回退都会重复请求同一页，
+// 源站慢时这些重复请求是页面卡顿的主因；短时缓存让来回切换接近瞬时。
+type vodListCacheEntry struct {
+	page      VodListPage
+	expiresAt time.Time
+}
+
+// vodCategoryCacheTTL 分类列表缓存时长。分类几乎不变，缓存 10 分钟避免每次
+// 进点播页/切线路都重新打一次源站 Home 接口（原 5 秒几乎等于没缓存）。
+const vodCategoryCacheTTL = 10 * time.Minute
+
+// vodListCacheTTL 点播列表缓存时长。列表会有更新，但 2 分钟足够覆盖
+// 「切线路 → 看一眼 → 切回来」的来回操作，又不至于长期显示过期内容。
+const vodListCacheTTL = 2 * time.Minute
 
 // VodFavoriteInfo 是前端展示用的点播收藏。
 type VodFavoriteInfo struct {
@@ -177,6 +206,7 @@ type VodItem struct {
 	Title string
 	Logo  string
 	Group string
+	Year  string // 影片年份（vod_year）；无年份的源留空
 	Site  string // 所属站点 key（全站搜索时非空）
 }
 
@@ -267,6 +297,7 @@ func newShellService(pv provider.Provider, p player.Player, st *store.Store) *Sh
 		mpvPlugin:        manager,
 		vodCategoryCache: make(map[string]vodCategoryCacheEntry),
 		vodCategoryNow:   time.Now,
+		vodListCache:     make(map[string]vodListCacheEntry),
 		httpClient:       &http.Client{Timeout: 10 * time.Second},
 		now:              time.Now,
 	}
@@ -435,6 +466,8 @@ func (s *ShellService) ImportSubscription(ref string) (ImportResult, error) {
 	s.liveCFGs = cfgs
 	s.liveChannels = nil
 	s.vodCategoryCache = make(map[string]vodCategoryCacheEntry)
+	s.vodListCache = make(map[string]vodListCacheEntry)
+	s.lineHealthCache = nil
 	s.vodRef = ref
 	s.liveRef = ref
 	s.mu.Unlock()
@@ -473,6 +506,8 @@ func (s *ShellService) ImportVodSource(ref string) (ImportResult, error) {
 	s.vodCFGs = cfgs
 	s.vodRef = ref
 	s.vodCategoryCache = make(map[string]vodCategoryCacheEntry)
+	s.vodListCache = make(map[string]vodListCacheEntry)
+	s.lineHealthCache = nil
 	s.mu.Unlock()
 	s.addSource("vod", ref)
 	s.saveSubscription()
@@ -778,6 +813,7 @@ func (s *ShellService) RestoreSubscription() (ImportResult, error) {
 	}
 	s.vods, s.vodNames, s.vodSiteLines = collectVodSites(vodCFGs)
 	s.vodCategoryCache = make(map[string]vodCategoryCacheEntry)
+	s.vodListCache = make(map[string]vodListCacheEntry)
 	return ImportResult{Sites: len(s.vods), LiveSources: len(s.liveSources), Channels: channels}, nil
 }
 
@@ -958,6 +994,8 @@ func (s *ShellService) importPlaylist(ref string, raw []byte, clearVod bool) (Im
 		s.vodCFGs = nil
 		s.vodRef = ""
 		s.vodCategoryCache = make(map[string]vodCategoryCacheEntry)
+		s.vodListCache = make(map[string]vodListCacheEntry)
+		s.lineHealthCache = nil
 	}
 	s.mu.Unlock()
 	s.addSource("live", ref)
@@ -1292,6 +1330,109 @@ func (s *ShellService) Sources() []SourceInfo {
 	return out
 }
 
+// CheckVodLines 探测每条点播线路的连通状态。每条线路取其下站点的 API 地址作代表，
+// 并发发起一次轻量 GET：只要拿到任意 HTTP 响应（含 4xx）就认为线路可达——因为
+// 有些 CMS 对无参数请求返回 4xx，但站点本身是活的。全失败才标记不可达。
+// 结果带 60 秒缓存，避免反复打开线路下拉时重复打源站。
+func (s *ShellService) CheckVodLines() []LineHealth {
+	now := time.Now
+	if s.vodCategoryNow != nil {
+		now = s.vodCategoryNow
+	}
+	s.mu.RLock()
+	if len(s.lineHealthCache) > 0 && now().Before(s.lineHealthCheckedAt.Add(lineHealthCacheTTL)) {
+		out := append([]LineHealth(nil), s.lineHealthCache...)
+		s.mu.RUnlock()
+		return out
+	}
+	// line -> 该线路下所有站点的 API 地址（去重），只保留 http(s) 绝对地址。
+	byLine := map[string][]string{}
+	for _, cfg := range s.vodCFGs {
+		line := cfg.SourceName
+		for _, site := range cfg.Sites {
+			api := strings.TrimSpace(site.API)
+			if !strings.HasPrefix(api, "http://") && !strings.HasPrefix(api, "https://") {
+				continue // 相对路径的 js/drpy 脚本无法直接探测，跳过
+			}
+			seen := false
+			for _, u := range byLine[line] {
+				if u == api {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				byLine[line] = append(byLine[line], api)
+			}
+		}
+	}
+	s.mu.RUnlock()
+
+	// 保障单线路源（线路名空串）也能出现在结果里。
+	if len(byLine) == 0 {
+		s.mu.RLock()
+		hasVod := len(s.vods) > 0
+		s.mu.RUnlock()
+		if hasVod {
+			byLine[""] = nil
+		}
+	}
+
+	type probeResult struct {
+		reachable bool
+		latency   int64
+	}
+	probe := func(url string) probeResult {
+		client := httpx.NewClient(lineProbeTimeout)
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			return probeResult{}
+		}
+		req.Header.Set("User-Agent", "okhttp/3.12.11")
+		start := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			return probeResult{}
+		}
+		defer resp.Body.Close()
+		_, _ = io.CopyN(io.Discard, resp.Body, 512) // 读到首字节即可，不拉整个响应
+		return probeResult{reachable: true, latency: time.Since(start).Milliseconds()}
+	}
+
+	lines := make([]string, 0, len(byLine))
+	for line := range byLine {
+		lines = append(lines, line)
+	}
+	sort.Strings(lines)
+	out := make([]LineHealth, len(lines))
+	var wg sync.WaitGroup
+	for i, line := range lines {
+		out[i].Line = line
+		urls := byLine[line]
+		if len(urls) == 0 {
+			continue // 无可探测地址，保持不可达
+		}
+		wg.Add(1)
+		go func(idx int, candidates []string) {
+			defer wg.Done()
+			for _, u := range candidates {
+				if r := probe(u); r.reachable {
+					out[idx].Reachable = true
+					out[idx].LatencyMS = r.latency
+					return
+				}
+			}
+		}(i, urls)
+	}
+	wg.Wait()
+
+	s.mu.Lock()
+	s.lineHealthCache = append([]LineHealth(nil), out...)
+	s.lineHealthCheckedAt = now()
+	s.mu.Unlock()
+	return out
+}
+
 // vodOf 按站点 key 取点播 Provider。
 func (s *ShellService) vodOf(site string) (provider.Provider, error) {
 	s.mu.RLock()
@@ -1341,6 +1482,9 @@ func (s *ShellService) VodCategories(site string) ([]Section, error) {
 func (s *ShellService) clearVodCategoryCache() {
 	s.mu.Lock()
 	s.vodCategoryCache = make(map[string]vodCategoryCacheEntry)
+	s.vodListCache = make(map[string]vodListCacheEntry)
+	s.lineHealthCache = nil
+	s.lineHealthCheckedAt = time.Time{}
 	s.mu.Unlock()
 }
 
@@ -1348,8 +1492,48 @@ func (s *ShellService) VodList(site, cat string, page int) (VodListPage, error) 
 	return s.VodListFiltered(site, cat, page, nil)
 }
 
+// vodListCacheKey 把 (site, cat, page, filters) 归一成稳定字符串。
+// filters 是 map，直接格式化会让键值顺序随机、同一条件生成不同 key；这里按 key
+// 排序后再拼，保证「同站点 + 同分类 + 同页 + 同筛选」永远命中同一条缓存。
+func vodListCacheKey(site, cat string, page int, filters map[string]string) string {
+	var b strings.Builder
+	b.WriteString(site)
+	b.WriteByte('\x00')
+	b.WriteString(cat)
+	b.WriteByte('\x00')
+	b.WriteString(strconv.Itoa(page))
+	if len(filters) > 0 {
+		keys := make([]string, 0, len(filters))
+		for k := range filters {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteByte('\x00')
+			b.WriteString(k)
+			b.WriteByte('=')
+			b.WriteString(filters[k])
+		}
+	}
+	return b.String()
+}
+
 // VodListFiltered 带筛选值浏览分类；filters 可为 nil（等价 VodList）。
 func (s *ShellService) VodListFiltered(site, cat string, page int, filters map[string]string) (VodListPage, error) {
+	key := vodListCacheKey(site, cat, page, filters)
+	now := time.Now
+	if s.vodCategoryNow != nil {
+		now = s.vodCategoryNow
+	}
+	s.mu.RLock()
+	entry, cached := s.vodListCache[key]
+	if cached && now().Before(entry.expiresAt) {
+		out := entry.page
+		s.mu.RUnlock()
+		return out, nil
+	}
+	s.mu.RUnlock()
+
 	pv, err := s.vodOf(site)
 	if err != nil {
 		return VodListPage{}, err
@@ -1358,13 +1542,20 @@ func (s *ShellService) VodListFiltered(site, cat string, page int, filters map[s
 	if err != nil {
 		return VodListPage{}, err
 	}
-	return VodListPage{
+	out := VodListPage{
 		Items:     toVodItems(pg.Items),
 		Page:      pg.Page,
 		PageCount: pg.PageCount,
 		Total:     pg.Total,
 		HasMore:   pg.HasMore,
-	}, nil
+	}
+	s.mu.Lock()
+	if s.vodListCache == nil {
+		s.vodListCache = make(map[string]vodListCacheEntry)
+	}
+	s.vodListCache[key] = vodListCacheEntry{page: out, expiresAt: now().Add(vodListCacheTTL)}
+	s.mu.Unlock()
+	return out, nil
 }
 
 func (s *ShellService) VodSearch(site, q string) ([]VodItem, error) {
@@ -2218,12 +2409,17 @@ func (s *ShellService) SetPlaybackSettings(settings PlaybackSettings) error {
 	return nil
 }
 
-// SetContentCardStyle 持久化内容卡片样式；仅接受 list/grid，非法值回退列表。
+// validContentCardStyle 判断是否为合法的内容卡片样式。
+func validContentCardStyle(v string) bool {
+	return v == "list" || v == "grid" || v == "compact"
+}
+
+// SetContentCardStyle 持久化内容卡片样式；仅接受 list/grid/compact，非法值回退列表。
 func (s *ShellService) SetContentCardStyle(style string) error {
 	if s.store == nil {
 		return nil
 	}
-	if style != "grid" {
+	if !validContentCardStyle(style) {
 		style = "list"
 	}
 	return s.store.SetKV(contentCardStyleKey, style)
@@ -2238,7 +2434,7 @@ func (s *ShellService) GetContentCardStyle() (string, error) {
 	if err != nil {
 		return "list", err
 	}
-	if v != "grid" {
+	if !validContentCardStyle(v) {
 		return "list", nil
 	}
 	return v, nil
@@ -2267,7 +2463,7 @@ func (s *ShellService) RefreshMPV() (mpvplugin.Status, error) {
 func toVodItems(items []provider.Item) []VodItem {
 	out := make([]VodItem, len(items))
 	for i, it := range items {
-		out[i] = VodItem{ID: it.ID, Title: it.Title, Logo: it.Logo, Group: it.Group}
+		out[i] = VodItem{ID: it.ID, Title: it.Title, Logo: it.Logo, Group: it.Group, Year: it.Year}
 	}
 	return out
 }

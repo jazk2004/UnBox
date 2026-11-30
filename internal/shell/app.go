@@ -62,6 +62,9 @@ type ShellService struct {
 	vodSiteLines         map[string]string // 点播站点 key → 线路名
 	vodCategoryCache     map[string]vodCategoryCacheEntry
 	vodCategoryNow       func() time.Time
+	vodListCache         map[string]vodListCacheEntry
+	lineHealthCache      []LineHealth  // 线路连通性最近一次探测结果
+	lineHealthCheckedAt  time.Time     // 上次探测时间，短时间内不重复打源站
 	httpClient           *http.Client
 	now                  func() time.Time
 	searchCancel         context.CancelFunc // 当前全站搜索的取消函数

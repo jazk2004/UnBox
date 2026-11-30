@@ -174,6 +174,7 @@ func toItems(videos []cmsVideo) []provider.Item {
 			Title: v.VodName,
 			Logo:  v.VodPic,
 			Group: v.TypeName,
+			Year:  v.VodYear,
 		})
 	}
 	return out

@@ -21,6 +21,8 @@ export interface ContentCardItem {
   site: string
   /** 副标题补充（分类 / 集数 / 进度），与 site 用「 · 」连接。 */
   detail: string
+  /** 影片年份（vod_year）；小卡片模式单独成行显示，无年份的源留空。 */
+  year?: string
   /** 卡片模式的进度徽标；为空时整块不渲染（收藏与点播列表都没有进度）。 */
   progress?: ContentCardProgress
 }

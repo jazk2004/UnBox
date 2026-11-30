@@ -228,6 +228,13 @@ func TestContentCardStyleRoundTrip(t *testing.T) {
 	if err != nil || style != "grid" {
 		t.Fatalf("内容卡片样式回读失败, got %q, %v", style, err)
 	}
+	if err := svc.SetContentCardStyle("compact"); err != nil {
+		t.Fatal(err)
+	}
+	style, err = svc.GetContentCardStyle()
+	if err != nil || style != "compact" {
+		t.Fatalf("小卡片样式回读失败, got %q, %v", style, err)
+	}
 }
 
 func TestContentCardStyleInvalidValueFallsBackToList(t *testing.T) {
@@ -417,7 +424,8 @@ func TestVodCategoriesUsesShortTTLCache(t *testing.T) {
 	svc := NewShellService(nil, nil, nil)
 	provider := &countingVodProvider{stubProvider: stubProvider{key: "s1"}}
 	svc.vods["s1"] = provider
-	svc.vodCategoryNow = func() time.Time { return time.Unix(100, 0) }
+	base := time.Unix(100, 0)
+	svc.vodCategoryNow = func() time.Time { return base }
 	if _, err := svc.VodCategories("s1"); err != nil {
 		t.Fatalf("first VodCategories: %v", err)
 	}
@@ -427,7 +435,15 @@ func TestVodCategoriesUsesShortTTLCache(t *testing.T) {
 	if provider.homeCalls != 1 {
 		t.Fatalf("cache hit calls Home %d times", provider.homeCalls)
 	}
-	svc.vodCategoryNow = func() time.Time { return time.Unix(106, 0) }
+	// TTL 内仍命中；超过 TTL 才真正重新请求源站。
+	svc.vodCategoryNow = func() time.Time { return base.Add(vodCategoryCacheTTL - time.Second) }
+	if _, err := svc.VodCategories("s1"); err != nil {
+		t.Fatalf("cached VodCategories within TTL: %v", err)
+	}
+	if provider.homeCalls != 1 {
+		t.Fatalf("within-TTL cache hit calls Home %d times", provider.homeCalls)
+	}
+	svc.vodCategoryNow = func() time.Time { return base.Add(vodCategoryCacheTTL + time.Second) }
 	if _, err := svc.VodCategories("s1"); err != nil {
 		t.Fatalf("expired VodCategories: %v", err)
 	}

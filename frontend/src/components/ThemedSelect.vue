@@ -7,6 +7,8 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 export interface ThemedOption {
   name: string
   value: string
+  /** 可选状态圆点：ok=绿色（可达）、bad=灰色（不可达）、checking=黄色（探测中）。 */
+  status?: 'ok' | 'bad' | 'checking'
 }
 
 const props = defineProps<{
@@ -21,6 +23,10 @@ const root = ref<HTMLElement | null>(null)
 
 function currentName(): string {
   return props.options.find((o) => o.value === props.modelValue)?.name ?? props.options[0]?.name ?? ''
+}
+
+function currentStatus(): ThemedOption['status'] {
+  return props.options.find((o) => o.value === props.modelValue)?.status
 }
 
 function toggle() {
@@ -70,6 +76,7 @@ onBeforeUnmount(unbind)
       :aria-expanded="open"
       @click="toggle"
     >
+      <span v-if="currentStatus()" class="line-status-dot" :class="'dot-' + currentStatus()" aria-hidden="true"></span>
       <span class="themed-select-label">{{ currentName() }}</span>
       <span class="themed-select-caret" aria-hidden="true">▾</span>
     </button>
@@ -83,7 +90,7 @@ onBeforeUnmount(unbind)
         role="option"
         :aria-selected="opt.value === modelValue"
         @click="choose(opt.value)"
-      >{{ opt.name }}</button>
+      ><span v-if="opt.status" class="line-status-dot" :class="'dot-' + opt.status" aria-hidden="true"></span>{{ opt.name }}</button>
     </div>
   </span>
 </template>

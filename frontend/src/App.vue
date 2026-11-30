@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { Events, Browser, Dialogs } from '@wailsio/runtime'
-import { ShellService, type SourceInfo, type Section, type VodItem, type VodListPage, type EpisodeInfo, type VodMedia, type SourceRecord, type VodHistoryInfo, type VodFavoriteInfo, type UpdateInfo } from '../bindings/github.com/unbox/unbox/internal/shell'
+import { ShellService, type SourceInfo, type Section, type VodItem, type VodListPage, type EpisodeInfo, type VodMedia, type SourceRecord, type VodHistoryInfo, type VodFavoriteInfo, type UpdateInfo, type LineHealth } from '../bindings/github.com/unbox/unbox/internal/shell'
 import PlaybackView, { type PlaybackPlan, type PlaybackState } from './components/PlaybackView.vue'
 import PreloadView from './components/PreloadView.vue'
 import VodDetailHeader from './components/VodDetailHeader.vue'
@@ -71,6 +71,9 @@ const mode = ref<'home' | 'vod' | 'live' | 'library' | 'search' | 'favorites' | 
 const sources = ref<SourceInfo[]>([])
 const activeSite = ref('')
 const activeLine = ref('')
+// 线路连通状态：null 表示尚未探测（下拉里显示黄色圆点）。进入点播页时后台探测，
+// 结果由后端缓存 60 秒，反复开下拉不会重复打源站。
+const lineHealth = ref<LineHealth[] | null>(null)
 const activeSource = ref('')
 const detailSite = ref('')
 const vodCategories = ref<Section[]>([])
@@ -350,7 +353,11 @@ const vodLines = computed(() => {
 function sitesOfLine(line: string) {
   return vodSites.value.filter(s => (s.Line || '') === line)
 }
-const vodLineOptions = computed(() => vodLines.value.map(line => ({ name: line || '默认线路', value: line })))
+const vodLineOptions = computed(() => vodLines.value.map(line => {
+  const health = lineHealth.value?.find(h => h.Line === line)
+  const status: 'ok' | 'bad' | 'checking' = !lineHealth.value ? 'checking' : (health?.Reachable ? 'ok' : 'bad')
+  return { name: line || '默认线路', value: line, status }
+}))
 const vodSiteOptions = computed(() => sitesOfLine(activeLine.value).map(s => ({ name: s.Name, value: s.ID })))
 function siteName(site: string) {
   if (!site) return ''
@@ -393,6 +400,7 @@ function vodCardItem(it: VodItem): ContentCardItem {
     title: it.Title,
     site: site || it.Group || '',
     detail: site ? (it.Group || '') : '',
+    year: it.Year || '',
   }
 }
 
@@ -1021,6 +1029,17 @@ async function loadSources() {
 async function refreshVod() {
   await loadSources()
   if (activeSite.value) await reloadVodCategories()
+  void checkLineHealth()
+}
+
+// checkLineHealth 后台探测每条线路的连通性，供线路下拉画状态圆点。
+// 不阻塞页面加载：探测失败只影响圆点颜色，不影响点播可用性。
+async function checkLineHealth() {
+  try {
+    lineHealth.value = (await ShellService.CheckVodLines()) ?? []
+  } catch {
+    // 探测接口不可用：保持 null，下拉显示「探测中」而不是误报不可达
+  }
 }
 
 async function selectLine(line: string) {
@@ -1982,7 +2001,7 @@ onBeforeUnmount(() => {
         <ContentCardList
           ref="searchListRef"
           :items="vodCardItems"
-          :style="contentCardStyle"
+          :style="'compact'"
           :divider-after="searchStrongCount"
           divider-label="弱相关结果"
           @select="(i) => openVodDetail(vodSearchItems[i])"
@@ -2122,7 +2141,7 @@ onBeforeUnmount(() => {
           <ContentCardList
             ref="vodListRef"
             :items="vodCardItems"
-            :style="contentCardStyle"
+            :style="'compact'"
             @wheel="onVodListWheel"
             @at-bottom-change="onVodListScroll"
             @select="(i) => openVodDetail(visibleVodItems[i])"

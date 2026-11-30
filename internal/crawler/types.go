@@ -12,6 +12,7 @@ type Vod struct {
 	VodPic     string `json:"vod_pic"`
 	TypeName   string `json:"type_name"`
 	VodRemarks string `json:"vod_remarks"`
+	VodYear    string `json:"vod_year"`
 	VodContent string `json:"vod_content"`
 }
 

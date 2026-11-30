@@ -21,6 +21,7 @@ type Item struct {
 	Title string
 	Logo  string
 	Group string
+	Year  string // 影片年份（vod_year）；直播/无年份的源留空
 }
 
 // Page 是一页浏览结果。
