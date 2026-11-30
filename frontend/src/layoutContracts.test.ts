@@ -54,6 +54,12 @@ describe('vod layout contract', () => {
     expect(stylesheet).toMatch(/\.content-card-grid \.content-card\s*\{[^}]*overflow:\s*clip;/s)
   })
 
+  it('sizes each compact card row to the full thumbnail height', () => {
+    // 小卡片在窄窗口下也必须按缩略图比例撑开网格行。hidden 会让 li 变成滚动容器，
+    // 行高塌到只剩文字，缩略图越界盖住下一行；clip 不创建滚动容器，行高恢复正常。
+    expect(stylesheet).toMatch(/\.content-card-compact \.content-row\s*\{[^}]*overflow:\s*clip;/s)
+  })
+
   it('leaves a gap between the progress mask and the title mask', () => {
     // 两个蒙层都绝对钉在卡底：标题在 bottom:0.35rem，整高约 1.67rem（0.98rem×1.25 行高
     // + 0.44rem 上下内边距），顶边离卡底约 2.02rem。进度蒙层的 bottom 必须比标题的 bottom

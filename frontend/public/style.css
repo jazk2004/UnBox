@@ -1599,7 +1599,11 @@ body {
   border: 1px solid var(--panel-border);
   border-radius: 0.45rem;
   background: var(--row-alt);
-  overflow: hidden;
+  /* 和海报卡片同理：hidden 会把网格项变成滚动容器，浏览器不再用缩略图的
+     aspect-ratio 撑开自动行，行高只剩文字那点高度，缩略图向下溢出并与下一行
+     重叠（窄窗口尤其明显）。clip 同样裁掉圆角外的内容，但不是滚动容器，
+     行高回到缩略图真实高度，row-gap 才生效。 */
+  overflow: clip;
   isolation: isolate;
 }
 
